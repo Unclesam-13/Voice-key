@@ -63,6 +63,24 @@ object OpenAiClient {
         return JSONObject(read(conn)).optString("text").trim()
     }
 
+    /** 文字转语音，保存为 mp3 */
+    fun speech(p: Prefs, text: String, out: File) {
+        val body = JSONObject()
+            .put("model", p.ttsModel)
+            .put("voice", p.ttsVoice)
+            .put("input", text.take(4000))
+            .put("response_format", "mp3")
+        val conn = open(p, "/audio/speech")
+        conn.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        conn.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        if (conn.responseCode !in 200..299) {
+            read(conn) // 抛出带错误信息的异常
+            return
+        }
+        conn.inputStream.use { input -> out.outputStream().use { input.copyTo(it) } }
+        conn.disconnect()
+    }
+
     /** 用预设的提示词处理识别出的文字 */
     fun chat(p: Prefs, systemPrompt: String, userText: String): String {
         val body = JSONObject()

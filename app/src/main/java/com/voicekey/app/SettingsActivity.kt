@@ -1,26 +1,42 @@
 package com.voicekey.app
 
 import android.app.Activity
-import android.graphics.Color
-import android.graphics.Typeface
+import android.app.AlertDialog
 import android.os.Bundle
-import android.text.InputType
+import android.text.TextUtils
+import android.view.Gravity
 import android.view.View
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
-import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.Spinner
+import android.widget.Switch
 import android.widget.TextView
+import java.util.Locale
+import kotlin.math.roundToInt
 
-/** 设置：API、模型、以及"识别后要做什么"的处理操作列表。离开页面时自动保存。 */
+/** 设置页。离开页面时自动保存；语音操作的修改立即保存。 */
 class SettingsActivity : Activity() {
 
     private lateinit var prefs: Prefs
-    private lateinit var root: LinearLayout
+    private lateinit var speaker: Speaker
+    private lateinit var content: LinearLayout
+    private lateinit var opsBox: LinearLayout
+
+    private lateinit var autoSpeakSw: Switch
+    private lateinit var sysPill: TextView
+    private lateinit var aiPill: TextView
+    private lateinit var voiceRow: LinearLayout
+    private lateinit var voiceSpinner: Spinner
+    private lateinit var rateRow: LinearLayout
+    private lateinit var rateLabel: TextView
+    private lateinit var rateBar: SeekBar
+    private var engine = "system"
 
     private lateinit var keyEt: EditText
     private lateinit var urlEt: EditText
@@ -28,170 +44,374 @@ class SettingsActivity : Activity() {
     private lateinit var langEt: EditText
     private lateinit var sttPromptEt: EditText
     private lateinit var chatEt: EditText
-    private lateinit var autoStartCb: CheckBox
-    private lateinit var autoCopyCb: CheckBox
+    private lateinit var ttsModelEt: EditText
+    private lateinit var autoStartSw: Switch
+    private lateinit var autoCopySw: Switch
 
-    private lateinit var spinner: Spinner
-    private lateinit var adapter: ArrayAdapter<String>
-    private lateinit var nameEt: EditText
-    private lateinit var promptEt: EditText
-
-    private val presets = mutableListOf<Preset>()
-    private var sel = 0
-
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private var sectionCount = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefs = Prefs(this)
-        root = LinearLayout(this).apply {
+        speaker = Speaker(this, prefs) {}
+
+        val root = FrameLayout(this)
+        root.addView(FlowBackgroundView(this), FrameLayout.LayoutParams(-1, -1))
+        content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(12), dp(16), dp(32))
+            setPadding(px(18), px(14), px(18), px(40))
         }
-        setContentView(ScrollView(this).apply { addView(root) })
+        root.addView(ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            addView(content)
+        }, FrameLayout.LayoutParams(-1, -1))
+        setContentView(root)
 
-        // ---- 处理操作 ----
-        section("识别后要做的操作")
-        note("下拉框里选中的那一项就是「当前操作」。提示词留空 = 只转写，不做处理。")
-        presets.addAll(prefs.presets)
-        sel = prefs.activeIndex.coerceIn(0, presets.size - 1)
-        adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, presets.map { it.name }.toMutableList())
-        spinner = Spinner(this).apply { adapter = this@SettingsActivity.adapter }
-        root.addView(spinner)
-        nameEt = field("操作名称", "")
-        promptEt = field("提示词（告诉 AI 怎么处理识别出的文字）", "", multiLine = true)
-        loadPreset()
-        spinner.setSelection(sel)
-        spinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, pos: Int, id: Long) {
-                if (pos == sel) return
-                commitPreset()
-                sel = pos
-                loadPreset()
-            }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        // 顶栏
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        fun btn(label: String, action: () -> Unit) = row.addView(
-            Button(this).apply { text = label; setOnClickListener { action() } },
-            LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        btn("新增操作") {
-            commitPreset()
-            presets.add(Preset("新操作", ""))
-            sel = presets.size - 1
-            refreshSpinner()
-            loadPreset()
-        }
-        btn("删除此操作") {
-            if (presets.size > 1) {
-                presets.removeAt(sel)
-                sel = sel.coerceAtMost(presets.size - 1)
-                refreshSpinner()
-                loadPreset()
-            }
-        }
-        btn("恢复默认") {
-            presets.clear()
-            presets.addAll(DEFAULT_PRESETS)
-            sel = 0
-            refreshSpinner()
-            loadPreset()
-        }
-        root.addView(row)
+        top.addView(pill("‹  返回").apply { setOnClickListener { finish() } })
+        top.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        content.addView(top)
+        content.addView(label("设置", 30f, C.TEXT, medium = true).apply { setPadding(px(4), px(18), 0, px(2)) })
+        content.addView(label("调整 VoiceKey 怎样听、怎样想、怎样说", 13f, C.SUB).apply { setPadding(px(4), 0, 0, 0) })
+        top.enter(0)
 
-        // ---- 接口 ----
-        section("OpenAI 接口")
-        keyEt = field("API Key", prefs.apiKey, password = true)
-        urlEt = field("接口地址（用中转/代理时修改）", prefs.baseUrl)
-        sttEt = field("语音识别模型（如 gpt-4o-transcribe / gpt-4o-mini-transcribe / whisper-1）", prefs.sttModel)
-        langEt = field("识别语言（zh 中文 / en 英文，留空自动识别）", prefs.language)
-        sttPromptEt = field("识别提示（可写常用专有名词、人名，提高准确率）", prefs.sttPrompt, multiLine = true)
-        chatEt = field("文字处理模型（如 gpt-4o-mini）", prefs.chatModel)
-
-        // ---- 其他 ----
-        section("其他")
-        autoStartCb = CheckBox(this).apply { text = "打开软件后自动开始录音"; isChecked = prefs.autoStart }
-        autoCopyCb = CheckBox(this).apply { text = "得到结果后自动复制到剪贴板"; isChecked = prefs.autoCopy }
-        root.addView(autoStartCb)
-        root.addView(autoCopyCb)
-        note("设置在返回时自动保存。")
+        buildOpsSection()
+        buildSpeakSection()
+        buildApiSection()
+        buildOtherSection()
     }
 
     override fun onPause() {
         super.onPause()
-        commitPreset()
-        prefs.presets = presets
-        prefs.activeIndex = sel
+        saveAll()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        speaker.shutdown()
+    }
+
+    private fun saveAll() {
+        prefs.autoSpeak = autoSpeakSw.isChecked
+        prefs.ttsEngine = engine
+        prefs.ttsVoice = voiceSpinner.selectedItem?.toString() ?: "coral"
+        prefs.ttsRate = 0.5f + rateBar.progress * 0.1f
         prefs.apiKey = keyEt.text.toString()
         prefs.baseUrl = urlEt.text.toString()
         prefs.sttModel = sttEt.text.toString()
         prefs.language = langEt.text.toString()
         prefs.sttPrompt = sttPromptEt.text.toString()
         prefs.chatModel = chatEt.text.toString()
-        prefs.autoStart = autoStartCb.isChecked
-        prefs.autoCopy = autoCopyCb.isChecked
+        prefs.ttsModel = ttsModelEt.text.toString()
+        prefs.autoStart = autoStartSw.isChecked
+        prefs.autoCopy = autoCopySw.isChecked
     }
 
-    // ---- 处理操作编辑 ----
+    // ================= 语音操作 =================
 
-    private fun loadPreset() {
-        val p = presets[sel]
-        nameEt.setText(p.name)
-        promptEt.setText(p.prompt)
-    }
-
-    private fun commitPreset() {
-        if (sel !in presets.indices) return
-        val name = nameEt.text.toString().trim().ifBlank { "未命名" }
-        presets[sel] = Preset(name, promptEt.text.toString().trim())
-        refreshSpinner(select = false) // 只更新名字，不改选中项（否则会和用户刚选的冲突）
-    }
-
-    private fun refreshSpinner(select: Boolean = true) {
-        adapter.clear()
-        adapter.addAll(presets.map { it.name })
-        adapter.notifyDataSetChanged()
-        if (select) spinner.setSelection(sel)
-    }
-
-    // ---- 界面小工具 ----
-
-    private fun section(title: String) {
-        root.addView(TextView(this).apply {
-            text = title
-            textSize = 18f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(20), 0, dp(6))
-        })
-    }
-
-    private fun note(text: String) {
-        root.addView(TextView(this).apply {
-            this.text = text
-            textSize = 13f
-            setTextColor(Color.GRAY)
-            setPadding(0, 0, 0, dp(6))
-        })
-    }
-
-    private fun field(label: String, value: String, multiLine: Boolean = false, password: Boolean = false): EditText {
-        root.addView(TextView(this).apply {
-            text = label
-            textSize = 13f
-            setTextColor(Color.DKGRAY)
-            setPadding(0, dp(10), 0, 0)
-        })
-        val et = EditText(this).apply {
-            setText(value)
-            inputType = when {
-                password -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
-                multiLine -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                else -> InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            }
-            if (multiLine) minLines = 3
+    private fun buildOpsSection() {
+        val card = section("🎛  语音操作", "识别出文字后，AI 会按选中的操作处理。轻点选中，点「编辑」修改提示词。")
+        opsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        card.addView(opsBox, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(8) })
+        renderOps()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, px(10), 0, 0)
         }
-        root.addView(et)
+        row.addView(pill("＋ 新建操作", selected = true).apply { setOnClickListener { editOp(null) } })
+        row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        row.addView(pill("恢复默认", sizeSp = 13f).apply {
+            setTextColor(C.SUB)
+            setOnClickListener {
+                AlertDialog.Builder(this@SettingsActivity, R.style.DialogTheme)
+                    .setTitle("恢复默认操作？")
+                    .setMessage("你自己添加和修改的操作会被清除。")
+                    .setPositiveButton("恢复") { _, _ ->
+                        prefs.presets = DEFAULT_PRESETS
+                        prefs.activeIndex = 0
+                        renderOps()
+                    }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+        })
+        card.addView(row)
+    }
+
+    private fun renderOps() {
+        opsBox.removeAllViews()
+        val list = prefs.presets
+        val active = prefs.activeIndex.coerceIn(0, list.size - 1)
+        list.forEachIndexed { i, p ->
+            val selected = i == active
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(px(12), px(12), px(8), px(12))
+                background = ripple(
+                    if (selected) roundRect(withAlpha(C.VIOLET, 0x30), 18f, withAlpha(C.VIOLET, 0xAA))
+                    else roundRect(0x0AFFFFFF, 18f, C.STROKE),
+                    18f
+                )
+                isClickable = true
+                springy()
+                setOnClickListener {
+                    prefs.activeIndex = i
+                    renderOps()
+                }
+                setOnLongClickListener { editOp(i); true }
+            }
+            val icon = label(p.icon, 20f).apply {
+                gravity = Gravity.CENTER
+                background = roundRect(C.GLASS_STRONG, 14f)
+            }
+            row.addView(icon, LinearLayout.LayoutParams(px(42), px(42)))
+
+            val texts = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(px(12), 0, px(8), 0)
+            }
+            texts.addView(label(p.name, 15.5f, C.TEXT, medium = true))
+            texts.addView(label(p.prompt.ifBlank { "只转写，不做处理" }, 12.5f, C.SUB).apply {
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+            })
+            row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+
+            if (selected) {
+                row.addView(label("当前", 11.5f, C.TEXT, medium = true).apply {
+                    background = gradient(intArrayOf(C.VIOLET, C.INDIGO), 100f)
+                    setPadding(px(9), px(3), px(9), px(3))
+                })
+            }
+            row.addView(label("编辑", 13f, C.SUB).apply {
+                setPadding(px(12), px(8), px(8), px(8))
+                setOnClickListener { editOp(i) }
+            })
+            opsBox.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = px(8) })
+        }
+    }
+
+    /** index 为 null 表示新建 */
+    private fun editOp(index: Int?) {
+        val list = prefs.presets.toMutableList()
+        val orig = index?.let { list[it] } ?: Preset("", "", "⚡")
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(px(22), px(8), px(22), px(8))
+        }
+        val iconEt = styledEdit(orig.icon, "图标，可以填一个 emoji")
+        val nameEt = styledEdit(orig.name, "名称，例如：写成周报")
+        val promptEt = styledEdit(orig.prompt, "告诉 AI 怎么处理你说的话。\n例如：把我说的内容写成一段工作周报，分条列出。\n留空 = 只转写", multi = true)
+        promptEt.minLines = 5
+
+        if (index == null) {
+            box.addView(label("从模板开始", 12.5f, C.SUB).apply { setPadding(0, px(4), 0, px(6)) })
+            val tplRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            TEMPLATES.forEach { t ->
+                tplRow.addView(pill("${t.icon} ${t.name}", sizeSp = 12.5f).apply {
+                    setOnClickListener {
+                        iconEt.setText(t.icon)
+                        nameEt.setText(t.name)
+                        promptEt.setText(t.prompt)
+                    }
+                }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = px(6) })
+            }
+            box.addView(HorizontalScrollView(this).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(tplRow)
+            })
+        }
+
+        fun addField(title: String, et: EditText) {
+            box.addView(label(title, 12.5f, C.SUB).apply { setPadding(0, px(12), 0, px(6)) })
+            box.addView(et, LinearLayout.LayoutParams(-1, -2))
+        }
+        addField("图标", iconEt)
+        addField("名称", nameEt)
+        addField("提示词", promptEt)
+
+        val b = AlertDialog.Builder(this, R.style.DialogTheme)
+            .setTitle(if (index == null) "新建语音操作" else "编辑语音操作")
+            .setView(ScrollView(this).apply { addView(box) })
+            .setPositiveButton("保存") { _, _ ->
+                val p = Preset(
+                    nameEt.text.toString().trim().ifBlank { "未命名" },
+                    promptEt.text.toString().trim(),
+                    iconEt.text.toString().trim().ifBlank { "⚡" }
+                )
+                if (index == null) {
+                    list.add(p)
+                    prefs.presets = list
+                    prefs.activeIndex = list.size - 1 // 新建后直接设为当前
+                } else {
+                    list[index] = p
+                    prefs.presets = list
+                }
+                renderOps()
+            }
+            .setNegativeButton("取消", null)
+        if (index != null && list.size > 1) {
+            b.setNeutralButton("删除") { _, _ ->
+                val active = prefs.activeIndex
+                list.removeAt(index)
+                prefs.presets = list
+                prefs.activeIndex = when {
+                    active == index -> 0
+                    active > index -> active - 1
+                    else -> active
+                }
+                renderOps()
+            }
+        }
+        b.show()
+    }
+
+    // ================= 自动朗读 =================
+
+    private fun buildSpeakSection() {
+        val card = section("🔊  自动朗读", "得到结果后自动读出来。朗读时按音量下键可以停止。")
+        autoSpeakSw = switchRow(card, "得到结果后自动朗读", prefs.autoSpeak)
+
+        card.addView(label("朗读声音", 12.5f, C.SUB).apply { setPadding(0, px(12), 0, px(8)) })
+        val seg = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        sysPill = pill("系统语音").apply { setOnClickListener { engine = "system"; renderEngine() } }
+        aiPill = pill("OpenAI 语音").apply { setOnClickListener { engine = "openai"; renderEngine() } }
+        seg.addView(sysPill, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = px(8) })
+        seg.addView(aiPill, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(seg)
+        card.addView(label("系统语音：免费、离线、响应快。OpenAI 语音：更自然，按用量计费。", 12f, C.DIM).apply {
+            setPadding(0, px(8), 0, 0)
+        })
+
+        // OpenAI 音色
+        voiceRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, px(10), 0, 0)
+        }
+        voiceRow.addView(label("音色", 14.5f, C.TEXT), LinearLayout.LayoutParams(0, -2, 1f))
+        voiceSpinner = Spinner(this).apply {
+            adapter = ArrayAdapter(this@SettingsActivity, android.R.layout.simple_spinner_dropdown_item, OPENAI_VOICES)
+            setSelection(OPENAI_VOICES.indexOf(prefs.ttsVoice).coerceAtLeast(0))
+            onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(p: AdapterView<*>?, v: View?, pos: Int, id: Long) {
+                    (v as? TextView)?.setTextColor(C.TEXT)
+                }
+                override fun onNothingSelected(p: AdapterView<*>?) {}
+            }
+        }
+        voiceRow.addView(voiceSpinner)
+        card.addView(voiceRow)
+
+        // 系统语速
+        rateRow = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, px(10), 0, 0)
+        }
+        rateLabel = label("", 14.5f, C.TEXT)
+        rateBar = SeekBar(this).apply {
+            max = 15
+            progress = ((prefs.ttsRate - 0.5f) / 0.1f).roundToInt().coerceIn(0, 15)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) = updateRateLabel()
+                override fun onStartTrackingTouch(s: SeekBar?) {}
+                override fun onStopTrackingTouch(s: SeekBar?) {}
+            })
+        }
+        rateRow.addView(rateLabel)
+        rateRow.addView(rateBar, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(4) })
+        card.addView(rateRow)
+        updateRateLabel()
+
+        card.addView(pill("▶  试听").apply {
+            setOnClickListener {
+                saveAll()
+                speaker.speak("你好，我是语音键。说完按音量下键，我就会把结果读给你听。")
+            }
+        }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(12) })
+
+        engine = prefs.ttsEngine
+        renderEngine()
+    }
+
+    private fun updateRateLabel() {
+        rateLabel.text = String.format(Locale.US, "语速  %.1fx", 0.5f + rateBar.progress * 0.1f)
+    }
+
+    private fun renderEngine() {
+        sysPill.background = pillBg(engine == "system")
+        aiPill.background = pillBg(engine == "openai")
+        voiceRow.visibility = if (engine == "openai") View.VISIBLE else View.GONE
+        rateRow.visibility = if (engine == "system") View.VISIBLE else View.GONE
+    }
+
+    // ================= 接口 =================
+
+    private fun buildApiSection() {
+        val card = section("🔑  OpenAI 接口", "API Key 只保存在这台手机上。")
+        keyEt = field(card, "API Key", prefs.apiKey, "sk-…", secret = true)
+        urlEt = field(card, "接口地址（用中转服务时修改）", prefs.baseUrl)
+        sttEt = field(card, "语音识别模型", prefs.sttModel, "gpt-4o-transcribe / gpt-4o-mini-transcribe / whisper-1")
+        langEt = field(card, "识别语言（zh 中文 / en 英文，留空自动）", prefs.language)
+        sttPromptEt = field(card, "识别提示（常用专有名词、人名，提高准确率）", prefs.sttPrompt, "例如：VoiceKey、张伟、Kubernetes", multi = true)
+        chatEt = field(card, "文字处理模型", prefs.chatModel, "gpt-4o-mini")
+        ttsModelEt = field(card, "朗读模型（使用 OpenAI 语音时）", prefs.ttsModel, "gpt-4o-mini-tts")
+    }
+
+    // ================= 其他 =================
+
+    private fun buildOtherSection() {
+        val card = section("⚙️  其他")
+        autoStartSw = switchRow(card, "打开软件后自动开始录音", prefs.autoStart)
+        autoCopySw = switchRow(card, "得到结果后自动复制", prefs.autoCopy)
+        content.addView(label("设置会在返回时自动保存", 12f, C.DIM).apply {
+            gravity = Gravity.CENTER
+            setPadding(0, px(20), 0, 0)
+        }, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    // ================= 小工具 =================
+
+    private fun section(title: String, sub: String? = null): LinearLayout {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundRect(C.GLASS, 24f, C.STROKE)
+            setPadding(px(18), px(18), px(18), px(18))
+        }
+        card.addView(label(title, 17f, C.TEXT, medium = true))
+        if (sub != null) card.addView(label(sub, 12.5f, C.SUB).apply {
+            setPadding(0, px(5), 0, px(4))
+            setLineSpacing(0f, 1.2f)
+        })
+        content.addView(card, LinearLayout.LayoutParams(-1, -2).apply { topMargin = px(18) })
+        card.enter(80L + 70L * sectionCount++)
+        return card
+    }
+
+    private fun field(parent: LinearLayout, title: String, value: String, hint: String = "",
+                      multi: Boolean = false, secret: Boolean = false): EditText {
+        parent.addView(label(title, 12.5f, C.SUB).apply { setPadding(0, px(14), 0, px(6)) })
+        val et = styledEdit(value, hint, multi, secret)
+        if (multi) et.minLines = 2
+        parent.addView(et, LinearLayout.LayoutParams(-1, -2))
         return et
+    }
+
+    private fun switchRow(parent: LinearLayout, text: String, checked: Boolean): Switch {
+        val sw = Switch(this).apply {
+            this.text = text
+            textSize = 15f
+            setTextColor(C.TEXT)
+            isChecked = checked
+            setPadding(0, px(12), 0, px(12))
+        }
+        parent.addView(sw, LinearLayout.LayoutParams(-1, -2))
+        return sw
     }
 }
